@@ -195,6 +195,11 @@ export const saveToWarehouseEnvelopeSchema = z.object({
   unknown_items: unknownItemSchema.array().default([]),
   missing_catalog_items: missingCatalogItemsSchema,
   uid_generate: z.string().trim().optional(),
+  /**
+   * uid_generate was made on the phone for a record that may not exist yet: the first save
+   * creates it with that id, a save sent again updates it (no second record).
+   */
+  new_record: z.boolean().optional(),
   /** Which section the record is for. Left out = worked out from the items (older clients: fruit). */
   section: z.enum(sections).optional(),
 })

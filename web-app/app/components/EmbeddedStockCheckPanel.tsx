@@ -43,6 +43,7 @@ import { sectionQuestion } from '../../lib/section-question'
 import { useSectionChoice } from '../../lib/section-store'
 import { filterBySection, sectionLabel, type Section, type SectionChoice } from '../../lib/sections'
 import { getOfflineDraftAge } from '../../lib/offline/queue'
+import { postJson } from '../../lib/offline/post-json'
 import { fetchAndCacheSaveCheck, formatFetchedAt, readSaveCheckCache, SAVE_CHECK_PREFETCH_INTERVAL_MS, subscribeSaveCheckCache, type CachedSaveCheck, type SaveCheckData } from '../../lib/offline/save-check-cache'
 import { formatDayLabel, formatTimeLabel, getLocalTodayDate } from '../../lib/date-utils'
 import { WAREHOUSE_SYNC_ENABLED } from '../../lib/warehouse-sync'
@@ -126,6 +127,25 @@ type StockCheckRecordData = {
   validated: boolean
 }
 
+/**
+ * What the history list carries for each record: the counted lines, with code, name, area and
+ * count only. A record opened on the sheet is fetched whole (StockCheckRecordData).
+ */
+export type StockCheckSummaryData = {
+  items: Array<{
+    code: string
+    official_name: string
+    location: string
+    sub_location: string
+    quantity: number | null
+  }>
+  unknown_items: Array<{
+    user_input: string
+    quantity: number | null
+  }>
+  validated: boolean
+}
+
 export type SelectedStockCheckHistoryRecord = {
   uid_stock_check: string
   stock_date: string
@@ -135,13 +155,13 @@ export type SelectedStockCheckHistoryRecord = {
   record_data?: StockCheckRecordData
 }
 
-type StockCheckHistoryRecord = {
+export type StockCheckHistoryRecord = {
   uid_stock_check: string
   timestamp: string
   section?: Section
   stock_date?: string
   validated: boolean
-  record_data?: StockCheckRecordData
+  record_data?: StockCheckSummaryData
 }
 
 type RecheckWarning = {
@@ -430,6 +450,7 @@ export function EmbeddedStockCheckPanel({
   selectedHistoryRecord,
   onClearHistorySelection,
   historyRecords,
+  refreshHistoryIfStale,
   onToggleCatalogVisibility,
   onOpenHistory,
 }: {
@@ -437,6 +458,8 @@ export function EmbeddedStockCheckPanel({
   onClearHistorySelection?: () => void
   selectedHistoryRecord?: SelectedStockCheckHistoryRecord | null
   historyRecords?: StockCheckHistoryRecord[]
+  /** Reloads the history when another save marked it out of date; null when it did not reload. */
+  refreshHistoryIfStale?: () => Promise<StockCheckHistoryRecord[] | null>
   onToggleCatalogVisibility?: (code: string, nextVisible: boolean) => Promise<boolean>
   onOpenHistory?: () => void
 }) {
@@ -1513,13 +1536,9 @@ export function EmbeddedStockCheckPanel({
     }
 
     try {
-      const response = await fetch('/api/stock-check/save-to-supabase', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestEnvelope),
-      })
-
-      const responsePayload = await response.json()
+      // A stalled or dropped answer on a weak signal throws a connection error: kept on the
+      // phone below. Safe to send again later: the server replaces the closing for the day.
+      const { response, payload: responsePayload } = await postJson('/api/stock-check/save-to-supabase', requestEnvelope)
       if (!response.ok) {
         throw new Error(responsePayload?.error ?? 'Save failed.')
       }
@@ -1600,7 +1619,9 @@ export function EmbeddedStockCheckPanel({
       }
     }
 
-    const existing = (historyRecords ?? []).find((record) => record.stock_date === date && record.uid_stock_check !== loadedHistoryUid)
+    // Another phone may have saved this day since the list was loaded.
+    const currentHistory = (await refreshHistoryIfStale?.()) ?? historyRecords ?? []
+    const existing = currentHistory.find((record) => record.stock_date === date && record.uid_stock_check !== loadedHistoryUid)
     if (existing) {
       const answer = await ask({
         title: `Replace the stock close for ${formatDayLabel(date)}?`,

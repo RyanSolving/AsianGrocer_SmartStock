@@ -6,33 +6,47 @@ import { getAuthContext } from '../../../lib/supabase/route-auth'
 // Cap payload size: history rows carry full item JSON, so unbounded reads grow forever.
 const HISTORY_LIMIT = 200
 
+const HISTORY_COLUMNS = 'uid_generate, input_file_name, record_name, log_time, final_output, stock_mode, section'
+
+/**
+ * For the history list: only the counted lines. Older photo-read records carry every catalog
+ * line, most of them blank, which made the list several MB. Opening a record to edit fetches it
+ * whole with ?uid=.
+ */
+function countedLinesOnly(finalOutput: unknown) {
+  if (!finalOutput || typeof finalOutput !== 'object' || Array.isArray(finalOutput)) return finalOutput
+  const root = finalOutput as { items?: unknown }
+  if (!Array.isArray(root.items)) return finalOutput
+  return {
+    ...root,
+    items: root.items.filter((item) => item && typeof item === 'object' && typeof (item as { quantity?: unknown }).quantity === 'number'),
+  }
+}
+
 export async function GET(request: Request) {
   const auth = await getAuthContext()
   if (auth instanceof NextResponse) {
     return auth
   }
 
+  // ?uid=… : one record, whole, for opening it in the editor.
+  const uid = new URL(request.url).searchParams.get('uid')?.trim() || null
+
   try {
-    // Fetch recent transcription events and push events in parallel.
+    const eventsQuery = auth.supabase
+      .from('event_generate')
+      .select(HISTORY_COLUMNS)
     const [eventsResult, pushResult] = await Promise.all([
-      auth.supabase
-        .from('event_generate')
-        .select(
-          `
-        uid_generate,
-        input_file_name,
-        record_name,
-        log_time,
-        final_output,
-        stock_mode,
-        section
-      `
-        )
-        .order('log_time', { ascending: false })
-        .limit(HISTORY_LIMIT),
-      auth.supabase
-        .from('event_push')
-        .select('uid_generate'),
+      uid
+        ? eventsQuery.eq('uid_generate', uid).limit(1)
+        // Stock Close records live in this table too; the Stock In history never shows them.
+        : eventsQuery
+          .or('stock_mode.is.null,stock_mode.neq.closing_check')
+          .order('log_time', { ascending: false })
+          .limit(HISTORY_LIMIT),
+      uid
+        ? auth.supabase.from('event_push').select('uid_generate').eq('uid_generate', uid)
+        : auth.supabase.from('event_push').select('uid_generate'),
     ])
 
     const { data: events, error: eventsError } = eventsResult
@@ -65,7 +79,7 @@ export async function GET(request: Request) {
       uid_generate: event.uid_generate,
       timestamp: event.log_time,
       filename: event.record_name ?? event.input_file_name,
-      transcriptionData: event.final_output,
+      transcriptionData: uid ? event.final_output : countedLinesOnly(event.final_output),
       stockMode: event.stock_mode,
       section: parseSection(event.section) ?? 'fruit',
       isPushed: pushedUids.has(event.uid_generate),

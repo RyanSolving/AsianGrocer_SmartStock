@@ -48,7 +48,7 @@ import { LedgerPhotoSheet, type PhotoGroup, type PhotoRow } from './components/L
 import { SellPriceEditor } from './components/SellPriceEditor'
 import { ConfirmDialog, useConfirm } from './components/ConfirmDialog'
 import { SectionLandingState } from './components/SectionLandingState'
-import type { SelectedStockCheckHistoryRecord } from './components/EmbeddedStockCheckPanel'
+import type { SelectedStockCheckHistoryRecord, StockCheckSummaryData } from './components/EmbeddedStockCheckPanel'
 import { StockCheckHistoryDialog } from './components/StockCheckHistoryDialog'
 import { TranscriptionHistoryDialog } from './components/TranscriptionHistoryDialog'
 import { filterVisibleCatalogItems } from '../lib/catalog-visibility'
@@ -74,6 +74,10 @@ import { getLocalTodayDate } from '../lib/date-utils'
 import { useHistoryRealtime } from '../lib/realtime/history-realtime'
 import { WAREHOUSE_SYNC_ENABLED } from '../lib/warehouse-sync'
 import { fetchAndCacheSaveCheck, SAVE_CHECK_PREFETCH_INTERVAL_MS } from '../lib/offline/save-check-cache'
+import { newRecordId, postJson } from '../lib/offline/post-json'
+
+/** How long a save waits for an out-of-date history list before going on with the one it has. */
+const SAVE_HISTORY_REFRESH_TIMEOUT_MS = 8000
 
 function shouldSilenceOfflineNetworkError(error: unknown) {
   if (typeof window === 'undefined' || window.navigator.onLine) {
@@ -209,7 +213,9 @@ type StockCheckHistoryEntry = {
   validated: boolean
   item_count: number
   unknown_count: number
-  record_data?: SelectedStockCheckHistoryRecord['record_data']
+  /** The list's short form (counted lines: code, name, area, count). Opened records are fetched whole. */
+  record_data?: StockCheckSummaryData
+  is_summary?: boolean
 }
 
 type HistoryCardBadge = {
@@ -608,7 +614,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
   const [editingHistoryUid, setEditingHistoryUid] = useState<string | null>(null)
   const [isOnline, setIsOnline] = useState(true)
   const [pendingHistoryLoad, setPendingHistoryLoad] = useState<string | null>(null)
-  const [pendingStockCheckHistoryLoad, setPendingStockCheckHistoryLoad] = useState<SelectedStockCheckHistoryRecord | null>(null)
+  const [pendingStockCheckHistoryLoad, setPendingStockCheckHistoryLoad] = useState<StockCheckHistoryEntry | null>(null)
   const [offlineQueueCount, setOfflineQueueCount] = useState(0)
   const [stockInQueueCount, setStockInQueueCount] = useState(0)
   const [isOfflineSyncing, setIsOfflineSyncing] = useState(false)
@@ -857,15 +863,26 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
     }
   }
 
-  const loadTranscriptionHistory = useCallback(async (options?: { silent?: boolean }) => {
+  /**
+   * A save on any phone (this one included) marks the matching history out of date instead of
+   * downloading it again straight away (several MB each time). It reloads when it is next
+   * looked at: a history list opens, Stock Close opens, or a save checks the day's records.
+   */
+  const historyStaleRef = useRef({ stockIn: false, stockCheck: false })
+  const historyLoadedRef = useRef({ stockCheck: false })
+
+  /** Resolves with the loaded list, or null when it could not load (timeoutMs: give up after that long). */
+  const loadTranscriptionHistory = useCallback(async (options?: { silent?: boolean; timeoutMs?: number }): Promise<HistoryEntry[] | null> => {
     const silent = options?.silent === true
     if (!silent) {
       setIsHistoryLoading(true)
       setApiError(null)
     }
 
+    const controller = new AbortController()
+    const timer = options?.timeoutMs ? window.setTimeout(() => controller.abort(), options.timeoutMs) : null
     try {
-      const response = await fetch('/api/transcription-history', { cache: 'no-store' })
+      const response = await fetch('/api/transcription-history', { cache: 'no-store', signal: controller.signal })
 
       const payload = await response.json()
 
@@ -875,45 +892,59 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
 
       const allHistory = Array.isArray(payload.history) ? payload.history : []
       // DB stores mode as 'closing_check' or 'arrival_entry' — exclude closing records from Stock In view
-      setHistoryData(allHistory.filter((entry: HistoryEntry) => entry.stockMode !== 'closing_check'))
+      const stockInHistory = allHistory.filter((entry: HistoryEntry) => entry.stockMode !== 'closing_check')
+      setHistoryData(stockInHistory)
+      historyStaleRef.current.stockIn = false
+      return stockInHistory
     } catch (error) {
-      if (shouldSilenceOfflineNetworkError(error)) {
-        return
+      if (shouldSilenceOfflineNetworkError(error) || controller.signal.aborted) {
+        return null
       }
 
       if (!silent) {
         setApiError(error instanceof Error ? error.message : 'Failed to load history.')
       }
+      return null
     } finally {
+      if (timer !== null) window.clearTimeout(timer)
       if (!silent) setIsHistoryLoading(false)
     }
   }, [])
 
-  const loadStockCheckHistory = useCallback(async (options?: { silent?: boolean }) => {
+  /** Resolves with the loaded list, or null when it could not load (timeoutMs: give up after that long). */
+  const loadStockCheckHistory = useCallback(async (options?: { silent?: boolean; timeoutMs?: number }): Promise<StockCheckHistoryEntry[] | null> => {
     const silent = options?.silent === true
     if (!silent) {
       setIsStockCheckHistoryLoading(true)
       setApiError(null)
     }
 
+    const controller = new AbortController()
+    const timer = options?.timeoutMs ? window.setTimeout(() => controller.abort(), options.timeoutMs) : null
     try {
-      const response = await fetch('/api/stock-check/history')
+      const response = await fetch('/api/stock-check/history', { signal: controller.signal })
       const payload = await response.json()
 
       if (!response.ok) {
         throw new Error(payload?.error ?? 'Could not load stock close history.')
       }
 
-      setStockCheckHistory(Array.isArray(payload.history) ? payload.history : [])
+      const stockCheckList: StockCheckHistoryEntry[] = Array.isArray(payload.history) ? payload.history : []
+      setStockCheckHistory(stockCheckList)
+      historyStaleRef.current.stockCheck = false
+      historyLoadedRef.current.stockCheck = true
+      return stockCheckList
     } catch (error) {
-      if (shouldSilenceOfflineNetworkError(error)) {
-        return
+      if (shouldSilenceOfflineNetworkError(error) || controller.signal.aborted) {
+        return null
       }
 
       if (!silent) {
         setApiError(error instanceof Error ? error.message : 'Could not load stock close history.')
       }
+      return null
     } finally {
+      if (timer !== null) window.clearTimeout(timer)
       if (!silent) setIsStockCheckHistoryLoading(false)
     }
   }, [])
@@ -1140,40 +1171,55 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
   }, [loadStockCheckHistory, loadTranscriptionHistory])
 
   useEffect(() => {
-    if (activeSection === 'stock-check') {
+    if (activeSection === 'stock-check' && (historyStaleRef.current.stockCheck || !historyLoadedRef.current.stockCheck)) {
       void loadStockCheckHistory()
     }
   }, [activeSection, loadStockCheckHistory])
 
-  // Keep Stock In / Stock Close history live without a manual refresh.
-  // While a history list or one of its confirm dialogs is open, live changes wait, so a row
-  // never moves under the person's finger; they are applied when it closes.
-  const isHistoryBusy = isHistoryOpen || isHistorySheetOpen || pendingHistoryLoad !== null || pendingStockCheckHistoryLoad !== null
-  const isHistoryBusyRef = useRef(isHistoryBusy)
-  isHistoryBusyRef.current = isHistoryBusy
-  const deferredHistoryRefresh = useRef({ stockIn: false, stockCheck: false })
-
+  // A save on any phone marks the matching history out of date; it is not downloaded again
+  // until it is looked at (see historyStaleRef). Reports still refresh live.
   useHistoryRealtime(session?.user?.id, {
     onStockInChange: () => {
       setLiveReportKey((value) => value + 1)
-      if (isHistoryBusyRef.current) deferredHistoryRefresh.current.stockIn = true
-      else void loadTranscriptionHistory({ silent: true })
+      historyStaleRef.current.stockIn = true
     },
     onStockCheckChange: () => {
       setLiveReportKey((value) => value + 1)
-      if (isHistoryBusyRef.current) deferredHistoryRefresh.current.stockCheck = true
-      else void loadStockCheckHistory({ silent: true })
+      historyStaleRef.current.stockCheck = true
     },
   })
 
+  // Opening a history list brings it up to date when another save marked it out of date.
   useEffect(() => {
-    if (isHistoryBusy) return
-    const deferred = deferredHistoryRefresh.current
-    if (deferred.stockIn) void loadTranscriptionHistory({ silent: true })
-    if (deferred.stockCheck) void loadStockCheckHistory({ silent: true })
-    deferredHistoryRefresh.current = { stockIn: false, stockCheck: false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run only when the history UI closes
-  }, [isHistoryBusy])
+    if ((isHistorySheetOpen || isHistoryOpen) && historyStaleRef.current.stockIn) void loadTranscriptionHistory({ silent: true })
+    if ((isHistorySheetOpen || isStockCheckHistoryOpen) && historyStaleRef.current.stockCheck) void loadStockCheckHistory({ silent: true })
+  }, [isHistorySheetOpen, isHistoryOpen, isStockCheckHistoryOpen, loadTranscriptionHistory, loadStockCheckHistory])
+
+  /** Before a save that checks the day's records: reload if out of date, but never hold the save long. */
+  const refreshStockInHistoryIfStale = useCallback(
+    async () => (historyStaleRef.current.stockIn ? loadTranscriptionHistory({ silent: true, timeoutMs: SAVE_HISTORY_REFRESH_TIMEOUT_MS }) : null),
+    [loadTranscriptionHistory],
+  )
+  const refreshStockCheckHistoryIfStale = useCallback(
+    async () => (historyStaleRef.current.stockCheck ? loadStockCheckHistory({ silent: true, timeoutMs: SAVE_HISTORY_REFRESH_TIMEOUT_MS }) : null),
+    [loadStockCheckHistory],
+  )
+
+  /** Opens a saved stock close on the sheet: the list has its short form, so it is fetched whole. */
+  const openStockCheckRecord = useCallback(async (entry: StockCheckHistoryEntry) => {
+    try {
+      const response = await fetch(`/api/stock-check/history?uid=${encodeURIComponent(entry.uid_stock_check)}`, { cache: 'no-store' })
+      const payload = await response.json().catch(() => null)
+      const whole = (Array.isArray(payload?.history) ? payload.history as SelectedStockCheckHistoryRecord[] : [])
+        .find((record) => record.uid_stock_check === entry.uid_stock_check)
+      if (!response.ok || !whole) throw new Error(payload?.error ?? 'Could not open that stock close. It may have been deleted.')
+      setSelectedStockCheckHistoryRecord(whole)
+      return true
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Could not open that stock close.')
+      return false
+    }
+  }, [])
 
   useEffect(() => {
     setDataEntryAddHighlightIndex(-1)
@@ -2529,18 +2575,24 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
     // Items typed in by name that are not in the catalog go with the first record.
     const groups = splitBySection(parsedData.items, stockInChoice)
     const primarySection = sectionsOf(stockInChoice)[0]
-    const requests = groups.map((group, index) => ({
-      section: group.section,
-      payload: {
-        data: { ...parsedData, ...overrides, items: group.items.map(withPriceStamped) },
-        validated: 'yes',
-        unknown_items: index === 0 ? unknownItems.map(withPriceStamped) : [],
-        missing_catalog_items: index === 0 ? missingCatalogItems.map(stampMissingPrice) : [],
-        uid_generate: (group.section === primarySection ? latestGenerateUid : latestVegiesUid) ?? undefined,
+    const requests = groups.map((group, index) => {
+      const existingUid = (group.section === primarySection ? latestGenerateUid : latestVegiesUid) ?? undefined
+      return {
         section: group.section,
-        persist_only: true,
-      } as Record<string, unknown>,
-    }))
+        payload: {
+          data: { ...parsedData, ...overrides, items: group.items.map(withPriceStamped) },
+          validated: 'yes',
+          unknown_items: index === 0 ? unknownItems.map(withPriceStamped) : [],
+          missing_catalog_items: index === 0 ? missingCatalogItems.map(stampMissingPrice) : [],
+          // A new record gets its id here, so a save sent again after a dropped answer (or from
+          // the phone's queue) updates the same record instead of adding a second delivery.
+          uid_generate: existingUid ?? newRecordId(),
+          new_record: existingUid ? undefined : true,
+          section: group.section,
+          persist_only: true,
+        } as Record<string, unknown>,
+      }
+    })
 
     const queueOffline = (payloads: Array<Record<string, unknown>>) => {
       for (const payload of payloads) {
@@ -2565,13 +2617,8 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
 
     try {
       for (const request of requests) {
-        const response = await fetch('/api/save-to-bigquery', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(request.payload),
-        })
-
-        const payload = await response.json()
+        // A stalled or dropped answer on a weak signal throws a connection error: kept on the phone below.
+        const { response, payload } = await postJson('/api/save-to-bigquery', request.payload)
 
         if (response.status === 401) {
           throw new Error('Unauthorized. Please sign in at /login before saving to Supabase.')
@@ -2737,7 +2784,9 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
       const stockDate = overrides.stock_date ?? parsedData.stock_date
       // Only Stock In of the same section(s) counts: fruit saved this morning is not a clash for vegies.
       const savingSections = splitBySection(parsedData.items, stockInChoice).map((group) => group.section)
-      const sameDay = historyData.filter((entry) =>
+      // Another phone may have saved since the list was loaded.
+      const currentHistory = (await refreshStockInHistoryIfStale()) ?? historyData
+      const sameDay = currentHistory.filter((entry) =>
         (entry.transcriptionData as { stock_date?: unknown } | null)?.stock_date === stockDate
         && savingSections.includes(entry.section ?? 'fruit'))
       if (sameDay.length > 0) {
@@ -2784,7 +2833,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
         pricesUpdated > 0 ? `${pricesUpdated} catalog ${pricesUpdated === 1 ? 'price' : 'prices'} updated` : null,
       ].filter(Boolean).join(' · '))
     }
-  }, [parsedData, normalizeAndMarkValidated, latestGenerateUid, latestVegiesUid, stockInChoice, stockInPhotoPartsList, saveToSupabase, syncStockInToWarehouse, clearStockInSheet, ask, historyData])
+  }, [parsedData, normalizeAndMarkValidated, latestGenerateUid, latestVegiesUid, stockInChoice, stockInPhotoPartsList, saveToSupabase, syncStockInToWarehouse, clearStockInSheet, ask, historyData, refreshStockInHistoryIfStale])
 
   async function loadToBigQuery(overrideUidOrSaved?: string | boolean) {
     if (!parsedData) {
@@ -3013,13 +3062,11 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
     // Always fetch fresh data from Supabase to avoid stale-cache issues
     // (e.g. user adds an item, saves, then re-opens the same record)
     try {
-      const response = await fetch('/api/transcription-history', { cache: 'no-store' })
+      // Just this record, whole (the list holds only counted lines).
+      const response = await fetch(`/api/transcription-history?uid=${encodeURIComponent(uid)}`, { cache: 'no-store' })
       const payload = await response.json()
-      const freshHistory = Array.isArray(payload?.history) ? payload.history as HistoryEntry[] : []
-      const filteredHistory = freshHistory.filter((entry) => entry.stockMode !== 'closing_check')
-      setHistoryData(filteredHistory)
-
-      const fresh = filteredHistory.find((entry) => entry.uid_generate === uid)
+      const fresh = (Array.isArray(payload?.history) ? payload.history as HistoryEntry[] : [])
+        .find((entry) => entry.uid_generate === uid && entry.stockMode !== 'closing_check')
 
       if (!fresh) {
         setApiError('Unable to find that history record. Please refresh history and try again.')
@@ -3190,7 +3237,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
                             if (activeSection === 'stock-check' && selectedStockCheckHistoryRecord) {
                                 setPendingStockCheckHistoryLoad(entry)
                             } else {
-                                setSelectedStockCheckHistoryRecord(entry)
+                                void openStockCheckRecord(entry)
                             }
                           }}
                           badges={[
@@ -3280,6 +3327,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
                 selectedHistoryRecord={selectedStockCheckHistoryRecord}
                 onClearHistorySelection={() => setSelectedStockCheckHistoryRecord(null)}
                 historyRecords={stockCheckHistory}
+                refreshHistoryIfStale={refreshStockCheckHistoryIfStale}
                 onToggleCatalogVisibility={toggleCatalogItemVisibility}
                 onOpenHistory={() => setIsHistorySheetOpen(true)}
               />
@@ -3905,7 +3953,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
         onLoadToEdit={(uid) => {
           const entry = stockCheckHistory.find((item) => item.uid_stock_check === uid)
           if (!entry) return
-          setSelectedStockCheckHistoryRecord(entry)
+          void openStockCheckRecord(entry)
           setActiveSection('stock-check')
           setIsStockCheckHistoryOpen(false)
         }}
@@ -3936,7 +3984,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
         confirmLabel="Open and replace"
         onConfirm={() => {
           if (pendingStockCheckHistoryLoad) {
-            setSelectedStockCheckHistoryRecord(pendingStockCheckHistoryLoad)
+            void openStockCheckRecord(pendingStockCheckHistoryLoad)
           }
           setPendingStockCheckHistoryLoad(null)
         }}

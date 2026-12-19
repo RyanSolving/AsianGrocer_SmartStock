@@ -29,6 +29,12 @@ Code: `web-app/app/api/daily-report/route.ts`, `combineStockInRecords` in `web-a
   save reaches the server **or** is saved on the phone to upload later (offline; the upload queue
   holds its own copy), and when a new sheet is started. Editing the sheet after a save makes it a
   draft again. Code: `markSavedAndClearDraft` in `EmbeddedStockCheckPanel.tsx`.
+- Weak signal (coolroom): a Stock In or Stock Close save that gets no answer within 25 seconds,
+  loses the connection mid-answer, or gets a gateway timeout (502/503/504 without data) is saved
+  on the phone to upload later, the same as offline, instead of showing a save error. Sending a
+  save twice is safe: Stock Close replaces the day's closing for the section, and a new Stock In
+  gets its record id on the phone, so a resend updates that record (no second delivery).
+  Code: `web-app/lib/offline/post-json.ts`.
 
 ### 1c. Shared store data
 
@@ -161,6 +167,11 @@ current = closing + stock in saved after the closing date, up to today
   `web-app/lib/report-records.ts`.
 - Live: when anyone saves or changes a Stock In or Stock Close, Welcome, Daily Report and
   Dashboard reload by themselves (Supabase realtime; also on returning to the app).
+  The Stock In and Stock Close history lists do not (several MB each): a save only marks them
+  out of date, and they reload when a history list opens, when Stock Close opens, and before a
+  save checks the day's records ("Stock In already saved for…", "Replace the stock close
+  for…"). That reload waits at most 8 seconds, then the save goes on with the list it has.
+  Code: `historyStaleRef` in `web-app/app/StockHub.tsx`.
 - Stock flags, refill hints, "Stock left" and "Products in hand" use current stock, so a
   morning delivery clears yesterday's Stock-out at once.
 
