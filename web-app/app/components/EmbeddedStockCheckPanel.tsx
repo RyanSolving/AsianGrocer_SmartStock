@@ -431,6 +431,7 @@ export function EmbeddedStockCheckPanel({
   selectedHistoryRecord,
   onClearHistorySelection,
   historyRecords,
+  refreshHistoryIfStale,
   onToggleCatalogVisibility,
   onOpenHistory,
 }: {
@@ -438,6 +439,8 @@ export function EmbeddedStockCheckPanel({
   onClearHistorySelection?: () => void
   selectedHistoryRecord?: SelectedStockCheckHistoryRecord | null
   historyRecords?: StockCheckHistoryRecord[]
+  /** Reloads the history when another save marked it out of date; null when it did not reload. */
+  refreshHistoryIfStale?: () => Promise<StockCheckHistoryRecord[] | null>
   onToggleCatalogVisibility?: (code: string, nextVisible: boolean) => Promise<boolean>
   onOpenHistory?: () => void
 }) {
@@ -1597,7 +1600,9 @@ export function EmbeddedStockCheckPanel({
       }
     }
 
-    const existing = (historyRecords ?? []).find((record) => record.stock_date === date && record.uid_stock_check !== loadedHistoryUid)
+    // Another phone may have saved this day since the list was loaded.
+    const currentHistory = (await refreshHistoryIfStale?.()) ?? historyRecords ?? []
+    const existing = currentHistory.find((record) => record.stock_date === date && record.uid_stock_check !== loadedHistoryUid)
     if (existing) {
       const answer = await ask({
         title: `Replace the stock close for ${formatDayLabel(date)}?`,

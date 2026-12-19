@@ -167,6 +167,11 @@ current = closing + stock in saved after the closing date, up to today
   `web-app/lib/report-records.ts`.
 - Live: when anyone saves or changes a Stock In or Stock Close, Welcome, Daily Report and
   Dashboard reload by themselves (Supabase realtime; also on returning to the app).
+  The Stock In and Stock Close history lists do not (several MB each): a save only marks them
+  out of date, and they reload when a history list opens, when Stock Close opens, and before a
+  save checks the day's records ("Stock In already saved for…", "Replace the stock close
+  for…"). That reload waits at most 8 seconds, then the save goes on with the list it has.
+  Code: `historyStaleRef` in `web-app/app/StockHub.tsx`.
 - Stock flags, refill hints, "Stock left" and "Products in hand" use current stock, so a
   morning delivery clears yesterday's Stock-out at once.
 
