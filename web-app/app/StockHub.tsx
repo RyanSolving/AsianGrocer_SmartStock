@@ -48,7 +48,7 @@ import { LedgerPhotoSheet, type PhotoGroup, type PhotoRow } from './components/L
 import { SellPriceEditor } from './components/SellPriceEditor'
 import { ConfirmDialog, useConfirm } from './components/ConfirmDialog'
 import { SectionLandingState } from './components/SectionLandingState'
-import type { SelectedStockCheckHistoryRecord } from './components/EmbeddedStockCheckPanel'
+import type { SelectedStockCheckHistoryRecord, StockCheckSummaryData } from './components/EmbeddedStockCheckPanel'
 import { StockCheckHistoryDialog } from './components/StockCheckHistoryDialog'
 import { TranscriptionHistoryDialog } from './components/TranscriptionHistoryDialog'
 import { filterVisibleCatalogItems } from '../lib/catalog-visibility'
@@ -213,7 +213,9 @@ type StockCheckHistoryEntry = {
   validated: boolean
   item_count: number
   unknown_count: number
-  record_data?: SelectedStockCheckHistoryRecord['record_data']
+  /** The list's short form (counted lines: code, name, area, count). Opened records are fetched whole. */
+  record_data?: StockCheckSummaryData
+  is_summary?: boolean
 }
 
 type HistoryCardBadge = {
@@ -612,7 +614,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
   const [editingHistoryUid, setEditingHistoryUid] = useState<string | null>(null)
   const [isOnline, setIsOnline] = useState(true)
   const [pendingHistoryLoad, setPendingHistoryLoad] = useState<string | null>(null)
-  const [pendingStockCheckHistoryLoad, setPendingStockCheckHistoryLoad] = useState<SelectedStockCheckHistoryRecord | null>(null)
+  const [pendingStockCheckHistoryLoad, setPendingStockCheckHistoryLoad] = useState<StockCheckHistoryEntry | null>(null)
   const [offlineQueueCount, setOfflineQueueCount] = useState(0)
   const [stockInQueueCount, setStockInQueueCount] = useState(0)
   const [isOfflineSyncing, setIsOfflineSyncing] = useState(false)
@@ -1202,6 +1204,22 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
     async () => (historyStaleRef.current.stockCheck ? loadStockCheckHistory({ silent: true, timeoutMs: SAVE_HISTORY_REFRESH_TIMEOUT_MS }) : null),
     [loadStockCheckHistory],
   )
+
+  /** Opens a saved stock close on the sheet: the list has its short form, so it is fetched whole. */
+  const openStockCheckRecord = useCallback(async (entry: StockCheckHistoryEntry) => {
+    try {
+      const response = await fetch(`/api/stock-check/history?uid=${encodeURIComponent(entry.uid_stock_check)}`, { cache: 'no-store' })
+      const payload = await response.json().catch(() => null)
+      const whole = (Array.isArray(payload?.history) ? payload.history as SelectedStockCheckHistoryRecord[] : [])
+        .find((record) => record.uid_stock_check === entry.uid_stock_check)
+      if (!response.ok || !whole) throw new Error(payload?.error ?? 'Could not open that stock close. It may have been deleted.')
+      setSelectedStockCheckHistoryRecord(whole)
+      return true
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Could not open that stock close.')
+      return false
+    }
+  }, [])
 
   useEffect(() => {
     setDataEntryAddHighlightIndex(-1)
@@ -3219,7 +3237,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
                             if (activeSection === 'stock-check' && selectedStockCheckHistoryRecord) {
                                 setPendingStockCheckHistoryLoad(entry)
                             } else {
-                                setSelectedStockCheckHistoryRecord(entry)
+                                void openStockCheckRecord(entry)
                             }
                           }}
                           badges={[
@@ -3935,7 +3953,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
         onLoadToEdit={(uid) => {
           const entry = stockCheckHistory.find((item) => item.uid_stock_check === uid)
           if (!entry) return
-          setSelectedStockCheckHistoryRecord(entry)
+          void openStockCheckRecord(entry)
           setActiveSection('stock-check')
           setIsStockCheckHistoryOpen(false)
         }}
@@ -3966,7 +3984,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
         confirmLabel="Open and replace"
         onConfirm={() => {
           if (pendingStockCheckHistoryLoad) {
-            setSelectedStockCheckHistoryRecord(pendingStockCheckHistoryLoad)
+            void openStockCheckRecord(pendingStockCheckHistoryLoad)
           }
           setPendingStockCheckHistoryLoad(null)
         }}

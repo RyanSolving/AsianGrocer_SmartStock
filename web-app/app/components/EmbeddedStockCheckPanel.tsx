@@ -127,6 +127,25 @@ type StockCheckRecordData = {
   validated: boolean
 }
 
+/**
+ * What the history list carries for each record: the counted lines, with code, name, area and
+ * count only. A record opened on the sheet is fetched whole (StockCheckRecordData).
+ */
+export type StockCheckSummaryData = {
+  items: Array<{
+    code: string
+    official_name: string
+    location: string
+    sub_location: string
+    quantity: number | null
+  }>
+  unknown_items: Array<{
+    user_input: string
+    quantity: number | null
+  }>
+  validated: boolean
+}
+
 export type SelectedStockCheckHistoryRecord = {
   uid_stock_check: string
   stock_date: string
@@ -136,13 +155,13 @@ export type SelectedStockCheckHistoryRecord = {
   record_data?: StockCheckRecordData
 }
 
-type StockCheckHistoryRecord = {
+export type StockCheckHistoryRecord = {
   uid_stock_check: string
   timestamp: string
   section?: Section
   stock_date?: string
   validated: boolean
-  record_data?: StockCheckRecordData
+  record_data?: StockCheckSummaryData
 }
 
 type RecheckWarning = {

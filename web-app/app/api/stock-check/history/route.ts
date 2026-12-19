@@ -263,7 +263,30 @@ async function fetchBigQueryHistory(): Promise<StockCheckHistoryItem[]> {
   }).filter((entry) => entry.uid_stock_check.length > 0)
 }
 
-function mapSupabaseHistory(data: StockCheckEvent[] | null) {
+/**
+ * For the history list: only what the list, its pop-up and the save check read (code, name,
+ * area, count), and only counted lines. That is less than half the size of the whole records.
+ * Opening a record fetches it whole with ?uid=.
+ */
+function toSummaryRecordData(normalized: ReturnType<typeof toSupabaseRecordData>) {
+  return {
+    items: normalized.items
+      .filter((item) => item.quantity !== null)
+      .map((item) => ({
+        code: item.code,
+        official_name: item.official_name,
+        location: item.location,
+        sub_location: item.sub_location,
+        quantity: item.quantity,
+      })),
+    unknown_items: normalized.unknown_items
+      .filter((item) => item.quantity !== null)
+      .map((item) => ({ user_input: item.user_input, quantity: item.quantity })),
+    validated: normalized.validated,
+  }
+}
+
+function mapSupabaseHistory(data: StockCheckEvent[] | null, whole: boolean) {
   return (data ?? []).map((entry) => {
     const normalized = toSupabaseRecordData(entry.item_data)
 
@@ -277,21 +300,40 @@ function mapSupabaseHistory(data: StockCheckEvent[] | null) {
       validated: normalized.validated,
       item_count: normalized.items.length,
       unknown_count: normalized.unknown_items.length,
-      record_data: normalized,
+      record_data: whole ? normalized : toSummaryRecordData(normalized),
+      /** true: record_data holds only code, name, area and count of the counted lines. */
+      is_summary: !whole,
     }
   })
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await getAuthContext()
   if (auth instanceof NextResponse) {
     return auth
   }
 
+  // ?uid=… : one record, whole, for opening it on the sheet.
+  const uid = new URL(request.url).searchParams.get('uid')?.trim() || null
+
   try {
-    const { data, error } = await auth.supabase
+    const query = auth.supabase
       .from('event_stock_check')
       .select('uid_stock_check, created_at, date, record_name, mode, section, item_data')
+
+    if (uid) {
+      const { data, error } = await query.eq('uid_stock_check', uid).limit(1)
+      if (error) {
+        return NextResponse.json({ error: 'Could not load that stock close.', details: error.message }, { status: 400 })
+      }
+      const history = mapSupabaseHistory(data as StockCheckEvent[] | null, true)
+      if (history.length > 0) return NextResponse.json({ history, count: history.length, source: 'supabase' })
+      // Older records may only be in the warehouse copy.
+      const fromWarehouse = (await fetchBigQueryHistory()).filter((entry) => entry.uid_stock_check === uid)
+      return NextResponse.json({ history: fromWarehouse, count: fromWarehouse.length, source: 'bigquery-fallback' })
+    }
+
+    const { data, error } = await query
       .order('created_at', { ascending: false })
       .limit(200)
 
@@ -305,7 +347,7 @@ export async function GET() {
       })
     }
 
-    const supabaseHistory = mapSupabaseHistory(data as StockCheckEvent[] | null)
+    const supabaseHistory = mapSupabaseHistory(data as StockCheckEvent[] | null, false)
     if (supabaseHistory.length > 0) {
       return NextResponse.json({
         history: supabaseHistory,

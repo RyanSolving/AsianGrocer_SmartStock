@@ -15,24 +15,19 @@ type StockCheckHistoryEntry = {
   validated: boolean
   item_count: number
   unknown_count: number
+  /** Counted lines only, with code, name, area and count (the list's short form). */
   record_data?: {
     items: Array<{
       code: string
-      product: string
-      category: string
       location: string
       sub_location: string
       official_name: string
-      stocklist_name: string
+      product?: string
       quantity: number | null
-      red_marked: boolean
-      notes: string
     }>
     unknown_items: Array<{
       user_input: string
       quantity: number | null
-      red_marked: boolean
-      notes: string
     }>
     validated: boolean
   }
