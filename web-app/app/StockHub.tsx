@@ -74,6 +74,7 @@ import { getLocalTodayDate } from '../lib/date-utils'
 import { useHistoryRealtime } from '../lib/realtime/history-realtime'
 import { WAREHOUSE_SYNC_ENABLED } from '../lib/warehouse-sync'
 import { fetchAndCacheSaveCheck, SAVE_CHECK_PREFETCH_INTERVAL_MS } from '../lib/offline/save-check-cache'
+import { newRecordId, postJson } from '../lib/offline/post-json'
 
 function shouldSilenceOfflineNetworkError(error: unknown) {
   if (typeof window === 'undefined' || window.navigator.onLine) {
@@ -2529,18 +2530,24 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
     // Items typed in by name that are not in the catalog go with the first record.
     const groups = splitBySection(parsedData.items, stockInChoice)
     const primarySection = sectionsOf(stockInChoice)[0]
-    const requests = groups.map((group, index) => ({
-      section: group.section,
-      payload: {
-        data: { ...parsedData, ...overrides, items: group.items.map(withPriceStamped) },
-        validated: 'yes',
-        unknown_items: index === 0 ? unknownItems.map(withPriceStamped) : [],
-        missing_catalog_items: index === 0 ? missingCatalogItems.map(stampMissingPrice) : [],
-        uid_generate: (group.section === primarySection ? latestGenerateUid : latestVegiesUid) ?? undefined,
+    const requests = groups.map((group, index) => {
+      const existingUid = (group.section === primarySection ? latestGenerateUid : latestVegiesUid) ?? undefined
+      return {
         section: group.section,
-        persist_only: true,
-      } as Record<string, unknown>,
-    }))
+        payload: {
+          data: { ...parsedData, ...overrides, items: group.items.map(withPriceStamped) },
+          validated: 'yes',
+          unknown_items: index === 0 ? unknownItems.map(withPriceStamped) : [],
+          missing_catalog_items: index === 0 ? missingCatalogItems.map(stampMissingPrice) : [],
+          // A new record gets its id here, so a save sent again after a dropped answer (or from
+          // the phone's queue) updates the same record instead of adding a second delivery.
+          uid_generate: existingUid ?? newRecordId(),
+          new_record: existingUid ? undefined : true,
+          section: group.section,
+          persist_only: true,
+        } as Record<string, unknown>,
+      }
+    })
 
     const queueOffline = (payloads: Array<Record<string, unknown>>) => {
       for (const payload of payloads) {
@@ -2565,13 +2572,8 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
 
     try {
       for (const request of requests) {
-        const response = await fetch('/api/save-to-bigquery', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(request.payload),
-        })
-
-        const payload = await response.json()
+        // A stalled or dropped answer on a weak signal throws a connection error: kept on the phone below.
+        const { response, payload } = await postJson('/api/save-to-bigquery', request.payload)
 
         if (response.status === 401) {
           throw new Error('Unauthorized. Please sign in at /login before saving to Supabase.')

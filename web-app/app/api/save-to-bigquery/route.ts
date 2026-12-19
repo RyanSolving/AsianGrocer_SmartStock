@@ -21,6 +21,8 @@ import {
 
 export const runtime = 'nodejs'
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export async function POST(request: Request) {
   const auth = await getAuthContext()
   if (auth instanceof NextResponse) {
@@ -44,6 +46,7 @@ export async function POST(request: Request) {
   let unknownItems: unknown[] = []
   let missingCatalogItems: unknown[] = []
   let requestedSection: Section | null = null
+  let newRecord = false
 
   if (isRepush) {
     uidGenerate = typeof (payload as any).uid_generate === 'string' ? (payload as any).uid_generate : null
@@ -108,6 +111,7 @@ export async function POST(request: Request) {
       ? envelope.data.uid_generate
       : null
     requestedSection = envelope.data.section ?? null
+    newRecord = envelope.data.new_record === true && uidGenerate !== null && UUID_PATTERN.test(uidGenerate)
   }
 
   if (persistOnly) {
@@ -153,6 +157,9 @@ export async function POST(request: Request) {
       }
     }
 
+    // A phone-made id for a new record: the first time it is sent it is created below (with that
+    // id), a resend updates it. Only a known id that cannot be updated is refused.
+    let createWithUid: string | null = null
     if (savedUidGenerate) {
       const { data: updatedRows, error: updateGenerateError } = await auth.supabase
         .from('event_generate')
@@ -175,7 +182,9 @@ export async function POST(request: Request) {
         )
       }
 
-      if (!updatedRows || updatedRows.length === 0) {
+      if ((!updatedRows || updatedRows.length === 0) && newRecord) {
+        createWithUid = savedUidGenerate
+      } else if (!updatedRows || updatedRows.length === 0) {
         return NextResponse.json(
           {
             error: 'Save blocked by database policy. The record may belong to another user, or the UPDATE policy is missing. Run the latest RLS migration in Supabase.',
@@ -184,10 +193,13 @@ export async function POST(request: Request) {
           { status: 403 },
         )
       }
-    } else {
+    }
+
+    if (!savedUidGenerate || createWithUid) {
       const { data: insertedGenerate, error: insertGenerateError } = await auth.supabase
         .from('event_generate')
         .insert({
+          ...(createWithUid ? { uid_generate: createWithUid } : {}),
           user_id: auth.user.id,
           input_file_name: recordName,
           record_name: recordName,
@@ -201,7 +213,24 @@ export async function POST(request: Request) {
         .select('uid_generate')
         .single()
 
-      if (insertGenerateError) {
+      let createdByOtherRequest = false
+      if (insertGenerateError && createWithUid && insertGenerateError.code === '23505') {
+        // The same save, sent twice at once (a slow answer and its resend), created it first: update it.
+        const { data: retried } = await auth.supabase
+          .from('event_generate')
+          .update({ input_file_name: recordName, record_name: recordName, final_output: persistedFinalOutput, edited: true })
+          .eq('uid_generate', createWithUid)
+          .select('uid_generate')
+        if (!retried || retried.length === 0) {
+          return NextResponse.json(
+            { error: 'Save blocked by database policy. The record may belong to another user.', uid_generate: createWithUid },
+            { status: 403 },
+          )
+        }
+        createdByOtherRequest = true
+      }
+
+      if (insertGenerateError && !createdByOtherRequest) {
         return NextResponse.json(
           {
             error: 'Failed to create manual draft in Supabase.',
@@ -211,7 +240,7 @@ export async function POST(request: Request) {
         )
       }
 
-      savedUidGenerate = insertedGenerate?.uid_generate ?? null
+      savedUidGenerate = createdByOtherRequest ? createWithUid : insertedGenerate?.uid_generate ?? null
     }
 
     // A price changed on this delivery becomes the catalog price (BUSINESS_RULES.md §1d).

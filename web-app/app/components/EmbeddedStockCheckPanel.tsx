@@ -43,6 +43,7 @@ import { sectionQuestion } from '../../lib/section-question'
 import { useSectionChoice } from '../../lib/section-store'
 import { filterBySection, sectionLabel, type Section, type SectionChoice } from '../../lib/sections'
 import { getOfflineDraftAge } from '../../lib/offline/queue'
+import { postJson } from '../../lib/offline/post-json'
 import { fetchAndCacheSaveCheck, formatFetchedAt, readSaveCheckCache, SAVE_CHECK_PREFETCH_INTERVAL_MS, subscribeSaveCheckCache, type CachedSaveCheck, type SaveCheckData } from '../../lib/offline/save-check-cache'
 import { formatDayLabel, formatTimeLabel, getLocalTodayDate } from '../../lib/date-utils'
 import { WAREHOUSE_SYNC_ENABLED } from '../../lib/warehouse-sync'
@@ -1513,13 +1514,9 @@ export function EmbeddedStockCheckPanel({
     }
 
     try {
-      const response = await fetch('/api/stock-check/save-to-supabase', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestEnvelope),
-      })
-
-      const responsePayload = await response.json()
+      // A stalled or dropped answer on a weak signal throws a connection error: kept on the
+      // phone below. Safe to send again later: the server replaces the closing for the day.
+      const { response, payload: responsePayload } = await postJson('/api/stock-check/save-to-supabase', requestEnvelope)
       if (!response.ok) {
         throw new Error(responsePayload?.error ?? 'Save failed.')
       }

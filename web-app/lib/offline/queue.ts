@@ -1,3 +1,5 @@
+import { isConnectionFailure, postJson } from './post-json'
+
 type OfflineQueueFeature = 'stock-in' | 'stock-check' | 'stock-in-vegies' | 'stock-in-both' | 'stock-check-vegies'
 
 type OfflineDraftFeature = OfflineQueueFeature
@@ -188,9 +190,7 @@ export function subscribeOfflineDraftUpdates(callback: () => void) {
 }
 
 export function isNetworkRequestError(error: unknown) {
-  if (!(error instanceof Error)) return false
-
-  return /failed to fetch|networkerror|network request failed|load failed/i.test(error.message)
+  return isConnectionFailure(error)
 }
 
 export async function syncOfflineQueue(): Promise<SyncOfflineQueueResult> {
@@ -223,11 +223,8 @@ export async function syncOfflineQueue(): Promise<SyncOfflineQueueResult> {
     const item = queue[index]
 
     try {
-      const response = await fetch(item.endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(item.payload),
-      })
+      // A time limit, so one stalled upload on a weak signal does not hold the rest of the queue.
+      const { response } = await postJson(item.endpoint, item.payload)
 
       if (response.status === 401) {
         authError = true

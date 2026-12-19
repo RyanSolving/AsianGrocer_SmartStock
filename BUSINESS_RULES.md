@@ -29,6 +29,12 @@ Code: `web-app/app/api/daily-report/route.ts`, `combineStockInRecords` in `web-a
   save reaches the server **or** is saved on the phone to upload later (offline; the upload queue
   holds its own copy), and when a new sheet is started. Editing the sheet after a save makes it a
   draft again. Code: `markSavedAndClearDraft` in `EmbeddedStockCheckPanel.tsx`.
+- Weak signal (coolroom): a Stock In or Stock Close save that gets no answer within 25 seconds,
+  loses the connection mid-answer, or gets a gateway timeout (502/503/504 without data) is saved
+  on the phone to upload later, the same as offline, instead of showing a save error. Sending a
+  save twice is safe: Stock Close replaces the day's closing for the section, and a new Stock In
+  gets its record id on the phone, so a resend updates that record (no second delivery).
+  Code: `web-app/lib/offline/post-json.ts`.
 
 ### 1c. Shared store data
 
