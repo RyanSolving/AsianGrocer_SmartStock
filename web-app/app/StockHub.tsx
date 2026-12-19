@@ -3015,13 +3015,11 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
     // Always fetch fresh data from Supabase to avoid stale-cache issues
     // (e.g. user adds an item, saves, then re-opens the same record)
     try {
-      const response = await fetch('/api/transcription-history', { cache: 'no-store' })
+      // Just this record, whole (the list holds only counted lines).
+      const response = await fetch(`/api/transcription-history?uid=${encodeURIComponent(uid)}`, { cache: 'no-store' })
       const payload = await response.json()
-      const freshHistory = Array.isArray(payload?.history) ? payload.history as HistoryEntry[] : []
-      const filteredHistory = freshHistory.filter((entry) => entry.stockMode !== 'closing_check')
-      setHistoryData(filteredHistory)
-
-      const fresh = filteredHistory.find((entry) => entry.uid_generate === uid)
+      const fresh = (Array.isArray(payload?.history) ? payload.history as HistoryEntry[] : [])
+        .find((entry) => entry.uid_generate === uid && entry.stockMode !== 'closing_check')
 
       if (!fresh) {
         setApiError('Unable to find that history record. Please refresh history and try again.')
