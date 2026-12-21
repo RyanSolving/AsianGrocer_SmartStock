@@ -73,11 +73,13 @@ import { STATUS } from '../lib/status-messages'
 import { getLocalTodayDate } from '../lib/date-utils'
 import { useHistoryRealtime } from '../lib/realtime/history-realtime'
 import { WAREHOUSE_SYNC_ENABLED } from '../lib/warehouse-sync'
-import { fetchAndCacheSaveCheck, SAVE_CHECK_PREFETCH_INTERVAL_MS } from '../lib/offline/save-check-cache'
+import { fetchAndCacheSaveCheck, isSaveCheckCopyFresh, SAVE_CHECK_PREFETCH_INTERVAL_MS } from '../lib/offline/save-check-cache'
 import { newRecordId, postJson } from '../lib/offline/post-json'
 
 /** How long a save waits for an out-of-date history list before going on with the one it has. */
 const SAVE_HISTORY_REFRESH_TIMEOUT_MS = 8000
+/** Coming back to Home reloads its numbers only when it was last shown longer ago than this. */
+const HOME_REFRESH_AFTER_MS = 10 * 60 * 1000
 
 function shouldSilenceOfflineNetworkError(error: unknown) {
   if (typeof window === 'undefined' || window.navigator.onLine) {
@@ -571,6 +573,13 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
   /** Bumped on every live Stock In / Stock Close change, so the reports reload by themselves. */
   const [liveReportKey, setLiveReportKey] = useState(0)
   const hasShownHomeRef = useRef(false)
+  const homeShownAtRef = useRef(0)
+  /**
+   * The live key each report screen last saw while on screen. A hidden screen keeps its value,
+   * so a save elsewhere does not reload it in the background; it reloads once when shown again
+   * if anything was saved meanwhile.
+   */
+  const seenLiveKeyRef = useRef<Partial<Record<HubSection, number>>>({})
   const [reportDateRequest, setReportDateRequest] = useState<{ date: string; key: number } | null>(null)
   const [stockInPhase, setStockInPhase] = useState<'landing' | 'editing'>('landing')
   const [isHistorySheetOpen, setIsHistorySheetOpen] = useState(false)
@@ -680,9 +689,13 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
     setVisitedSections((current) => (current.has(activeSection) ? current : new Set(current).add(activeSection)))
     setIsHistorySheetOpen(false)
     if (activeSection === 'home') {
-      // The first open already loads; only returning to Home refreshes.
-      if (hasShownHomeRef.current) setHomeRefreshKey((value) => value + 1)
+      // The first open already loads. Saves reload it through the live key; returning after a
+      // while also refreshes, in case a live update was missed.
+      if (hasShownHomeRef.current && Date.now() - homeShownAtRef.current > HOME_REFRESH_AFTER_MS) {
+        setHomeRefreshKey((value) => value + 1)
+      }
       hasShownHomeRef.current = true
+      homeShownAtRef.current = Date.now()
     }
   }, [activeSection])
 
@@ -1023,31 +1036,36 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
   // Phone copy of the last closing and today's deliveries for both sections, refreshed while
   // the app is open and online, so the Stock Close save check works in the coolroom without
   // internet (BUSINESS_RULES.md §8).
+  // A copy fetched in the last 2 minutes is kept, except after a Stock In save (force).
+  const refreshSaveCheckCopyRef = useRef<(force?: boolean) => void>(() => {})
   useEffect(() => {
     if (typeof window === 'undefined') return
     let inFlight = false
-    const refresh = () => {
+    const refresh = (force = false) => {
       if (inFlight || !window.navigator.onLine || document.visibilityState === 'hidden') return
-      inFlight = true
       const date = getLocalTodayDate()
-      void Promise.all([fetchAndCacheSaveCheck('fruit', date), fetchAndCacheSaveCheck('vegies', date)]).finally(() => {
+      const sections = (['fruit', 'vegies'] as const).filter((name) => force || !isSaveCheckCopyFresh(name, date))
+      if (sections.length === 0) return
+      inFlight = true
+      void Promise.all(sections.map((name) => fetchAndCacheSaveCheck(name, date))).finally(() => {
         inFlight = false
       })
     }
+    refreshSaveCheckCopyRef.current = refresh
+    const onTimer = () => refresh()
     const onVisible = () => {
       if (document.visibilityState === 'visible') refresh()
     }
     refresh()
-    const timer = window.setInterval(refresh, SAVE_CHECK_PREFETCH_INTERVAL_MS)
-    window.addEventListener('online', refresh)
+    const timer = window.setInterval(onTimer, SAVE_CHECK_PREFETCH_INTERVAL_MS)
+    window.addEventListener('online', onTimer)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.clearInterval(timer)
-      window.removeEventListener('online', refresh)
+      window.removeEventListener('online', onTimer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-    // liveReportKey: a Stock In / Stock Close was just saved (here or on another phone).
-  }, [liveReportKey])
+  }, [])
 
   // Count from the saved draft itself: on the start screen the editor is still empty.
   const stockInDraftItemCount = useMemo(() => {
@@ -1182,6 +1200,8 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
     onStockInChange: () => {
       setLiveReportKey((value) => value + 1)
       historyStaleRef.current.stockIn = true
+      // A delivery was saved: the coolroom save check needs it now, not at the next timer.
+      refreshSaveCheckCopyRef.current(true)
     },
     onStockCheckChange: () => {
       setLiveReportKey((value) => value + 1)
@@ -3096,6 +3116,12 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
     }
   }
 
+  /** The live key for a report screen: current while it is on screen, frozen while hidden. */
+  const liveKeyFor = (screen: HubSection) => {
+    if (activeSection === screen) seenLiveKeyRef.current[screen] = liveReportKey
+    return seenLiveKeyRef.current[screen] ?? liveReportKey
+  }
+
   const sidebarDataEntryHistory = historyData.filter((entry) => {
     const statusMatches =
       dataEntryStatusFilter === 'all'
@@ -3307,7 +3333,7 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
             <div hidden={activeSection !== 'home'}>
               <HomePanel
                 catalogItems={visibleCatalog}
-                refreshKey={homeRefreshKey + liveReportKey}
+                refreshKey={homeRefreshKey + liveKeyFor('home')}
                 onNavigate={(section, options) => {
                   if (options?.reportDate) setReportDateRequest({ date: options.reportDate, key: Date.now() })
                   setActiveSection(section)
@@ -3335,12 +3361,12 @@ export function StockHub({ initialSection }: { initialSection: HubSection }) {
           ) : null}
           {visitedSections.has('daily-report') ? (
             <div hidden={activeSection !== 'daily-report'}>
-              <DailyReportPanel catalogItems={visibleCatalog} requestedDate={reportDateRequest} defaultDate={latestReportDay} liveKey={liveReportKey} />
+              <DailyReportPanel catalogItems={visibleCatalog} requestedDate={reportDateRequest} defaultDate={latestReportDay} liveKey={liveKeyFor('daily-report')} />
             </div>
           ) : null}
           {visitedSections.has('dashboard') ? (
             <div hidden={activeSection !== 'dashboard'}>
-              <DashboardPanel catalogItems={visibleCatalog} defaultDate={latestReportDay} liveKey={liveReportKey} />
+              <DashboardPanel catalogItems={visibleCatalog} defaultDate={latestReportDay} liveKey={liveKeyFor('dashboard')} />
             </div>
           ) : null}
           <div hidden={activeSection !== 'data-entry'}>

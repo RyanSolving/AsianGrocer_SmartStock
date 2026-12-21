@@ -24,8 +24,24 @@ type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 
 export const SAVE_CHECK_CACHE_PREFIX = 'smartstock:save-check:'
 export const SAVE_CHECK_CACHE_EVENT = 'smartstock-save-check-cache-updated'
 export const SAVE_CHECK_TIMEOUT_MS = 10000
-/** How often the app refreshes the phone copy while it is open and online. */
-export const SAVE_CHECK_PREFETCH_INTERVAL_MS = 5 * 60 * 1000
+/** How often the app refreshes the phone copy while it is open and online. A Stock In saved on
+ * any phone refreshes it at once, so the timer only has to catch what that missed. */
+export const SAVE_CHECK_PREFETCH_INTERVAL_MS = 15 * 60 * 1000
+/** A copy younger than this is not fetched again on a timer, app switch or reconnect. */
+export const SAVE_CHECK_FRESH_MS = 2 * 60 * 1000
+
+/** True when the phone copy for this section and date was fetched less than maxAgeMs ago. */
+export function isSaveCheckCopyFresh(
+  section: string,
+  date: string,
+  maxAgeMs = SAVE_CHECK_FRESH_MS,
+  now = Date.now(),
+  storage: StorageLike | null = defaultStorage(),
+) {
+  const copy = readSaveCheckCache(section, date, storage)
+  if (!copy) return false
+  return now - new Date(copy.fetchedAt).getTime() < maxAgeMs
+}
 /** Dates kept per phone; older copies are removed when a new one is written. */
 export const SAVE_CHECK_CACHE_KEEP = 6
 

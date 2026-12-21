@@ -166,7 +166,9 @@ current = closing + stock in saved after the closing date, up to today
   without stock it drops off. Code: `findRecentlyStockedCodes` / `withMissedCounts` in
   `web-app/lib/report-records.ts`.
 - Live: when anyone saves or changes a Stock In or Stock Close, Welcome, Daily Report and
-  Dashboard reload by themselves (Supabase realtime; also on returning to the app).
+  Dashboard reload by themselves (Supabase realtime), but only the one on screen: a hidden one
+  reloads once when opened, if anything was saved meanwhile. Coming back to the app catches up
+  only after being away a minute or more; coming back to Welcome reloads it after 10 minutes.
   The Stock In and Stock Close history lists show the last 7 records each
   (`web-app/lib/history-limit.ts`). If Stock Close history cannot load, it says so; it does not
   show the warehouse copy, which is no longer kept up to date.
@@ -383,8 +385,9 @@ or confirm the 0 is right (**Save anyway**).
 - A code on two rows counts as counted if either row has a number.
 - Free-typed (unknown) items are compared with the last validated sheet instead, by name.
 - The phone keeps a copy of the previous closing and the day's stock-in (both sections, today),
-  refreshed while the app is open and online: on opening, on coming back online, when a Stock In
-  or Stock Close is saved, and every 5 minutes. Opening the app in the shop before going into the
+  refreshed while the app is open and online: on opening, on coming back online, at once when a
+  Stock In is saved on any phone, and every 15 minutes. A copy under 2 minutes old is not fetched
+  again (except after a Stock In). Opening the app in the shop before going into the
   coolroom is enough; offline, Stock Close says when that copy was loaded.
 - At Save: online, the server is asked (twice, 10 s each; once with 4 s when a phone copy exists).
   Offline or on failure, the phone copy for that section and date is used, and a message says up
