@@ -6,6 +6,7 @@ import {
   getRawStockTableName,
   queryBigQueryRows,
 } from '../../../../lib/bigquery/warehouse'
+import { HISTORY_RECORDS_SHOWN } from '../../../../lib/history-limit'
 import { getAuthContext } from '../../../../lib/supabase/route-auth'
 
 type StockCheckEvent = {
@@ -231,7 +232,7 @@ async function fetchBigQueryHistory(): Promise<StockCheckHistoryItem[]> {
       WHERE mode = @mode
         AND STARTS_WITH(photo_id, @photo_prefix)
       ORDER BY upload_date DESC
-      LIMIT 200
+      LIMIT ${HISTORY_RECORDS_SHOWN}
     `,
     {
       mode: 'stock-closing',
@@ -335,16 +336,15 @@ export async function GET(request: Request) {
 
     const { data, error } = await query
       .order('created_at', { ascending: false })
-      .limit(200)
+      .limit(HISTORY_RECORDS_SHOWN)
 
     if (error) {
-      const bigQueryHistory = await fetchBigQueryHistory()
-      return NextResponse.json({
-        history: bigQueryHistory,
-        count: bigQueryHistory.length,
-        source: 'bigquery-fallback',
-        warning: `Supabase history unavailable: ${error.message}`,
-      })
+      // Not the warehouse copy: it stopped being updated, so it would show old closings as if
+      // they were the latest. Say the history did not load instead.
+      return NextResponse.json(
+        { error: 'Could not load stock close history. Please try again.', details: error.message },
+        { status: 503 },
+      )
     }
 
     const supabaseHistory = mapSupabaseHistory(data as StockCheckEvent[] | null, false)
