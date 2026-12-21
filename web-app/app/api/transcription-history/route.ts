@@ -1,10 +1,8 @@
 import { NextResponse } from 'next/server'
 
 import { parseSection } from '../../../lib/sections'
+import { HISTORY_RECORDS_SHOWN } from '../../../lib/history-limit'
 import { getAuthContext } from '../../../lib/supabase/route-auth'
-
-// Cap payload size: history rows carry full item JSON, so unbounded reads grow forever.
-const HISTORY_LIMIT = 200
 
 const HISTORY_COLUMNS = 'uid_generate, input_file_name, record_name, log_time, final_output, stock_mode, section'
 
@@ -43,7 +41,7 @@ export async function GET(request: Request) {
         : eventsQuery
           .or('stock_mode.is.null,stock_mode.neq.closing_check')
           .order('log_time', { ascending: false })
-          .limit(HISTORY_LIMIT),
+          .limit(HISTORY_RECORDS_SHOWN),
       uid
         ? auth.supabase.from('event_push').select('uid_generate').eq('uid_generate', uid)
         : auth.supabase.from('event_push').select('uid_generate'),

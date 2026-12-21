@@ -167,7 +167,10 @@ current = closing + stock in saved after the closing date, up to today
   `web-app/lib/report-records.ts`.
 - Live: when anyone saves or changes a Stock In or Stock Close, Welcome, Daily Report and
   Dashboard reload by themselves (Supabase realtime; also on returning to the app).
-  The Stock In and Stock Close history lists do not (several MB each): a save only marks them
+  The Stock In and Stock Close history lists show the last 7 records each
+  (`web-app/lib/history-limit.ts`). If Stock Close history cannot load, it says so; it does not
+  show the warehouse copy, which is no longer kept up to date.
+  The history lists do not reload live either: a save only marks them
   out of date, and they reload when a history list opens, when Stock Close opens, and before a
   save checks the day's records ("Stock In already saved for…", "Replace the stock close
   for…"). That reload waits at most 8 seconds, then the save goes on with the list it has.
