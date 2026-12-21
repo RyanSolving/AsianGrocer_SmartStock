@@ -1,5 +1,6 @@
 import {
   fetchAndCacheSaveCheck,
+  isSaveCheckCopyFresh,
   readSaveCheckCache,
   SAVE_CHECK_CACHE_KEEP,
   SAVE_CHECK_CACHE_PREFIX,
@@ -79,5 +80,17 @@ describe('save check phone copy', () => {
 
     const notOk = (async () => ({ ok: false, json: async () => ({}) })) as unknown as typeof fetch
     expect(await fetchAndCacheSaveCheck('fruit', '2026-11-17', { fetchImpl: notOk })).toBeNull()
+  })
+})
+
+describe('isSaveCheckCopyFresh', () => {
+  it('is fresh for 2 minutes after the copy was fetched, then not', () => {
+    const storage = memoryStorage()
+    const fetchedAt = new Date('2026-12-21T08:00:00Z')
+    writeSaveCheckCache('fruit', '2026-12-21', { prevClosingByCode: {}, stockInByCode: {} }, fetchedAt, storage)
+    const at = (minutes: number) => fetchedAt.getTime() + minutes * 60 * 1000
+    expect(isSaveCheckCopyFresh('fruit', '2026-12-21', undefined, at(1), storage)).toBe(true)
+    expect(isSaveCheckCopyFresh('fruit', '2026-12-21', undefined, at(3), storage)).toBe(false)
+    expect(isSaveCheckCopyFresh('vegies', '2026-12-21', undefined, at(1), storage)).toBe(false)
   })
 })

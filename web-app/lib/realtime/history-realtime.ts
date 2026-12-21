@@ -31,6 +31,8 @@ export type HistoryRealtimeOptions = {
 }
 
 const DEFAULT_DEBOUNCE_MS = 300
+/** Coming back to the app catches up only after being away at least this long. */
+export const CATCH_UP_AFTER_HIDDEN_MS = 60 * 1000
 
 export function startHistoryRealtime(
   client: RealtimeClientLike,
@@ -113,13 +115,21 @@ export function useHistoryRealtime(userId: string | null | undefined, handlers: 
       console.warn('History realtime unavailable', error)
     }
 
-    // Catch up on anything that changed while the tab was hidden or offline.
+    // Catch up on anything that changed while the tab was hidden or offline. A short switch
+    // away (taking a photo, a quick message) keeps the live connection, so it does not count.
     const refreshAll = () => {
       handlersRef.current.onStockInChange()
       handlersRef.current.onStockCheckChange()
     }
+    let hiddenAt: number | null = document.visibilityState === 'hidden' ? Date.now() : null
     const onVisible = () => {
-      if (document.visibilityState === 'visible') refreshAll()
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now()
+        return
+      }
+      const awayMs = hiddenAt === null ? 0 : Date.now() - hiddenAt
+      hiddenAt = null
+      if (awayMs >= CATCH_UP_AFTER_HIDDEN_MS) refreshAll()
     }
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('online', refreshAll)

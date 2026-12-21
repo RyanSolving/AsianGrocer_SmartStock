@@ -44,7 +44,7 @@ import { useSectionChoice } from '../../lib/section-store'
 import { filterBySection, sectionLabel, type Section, type SectionChoice } from '../../lib/sections'
 import { getOfflineDraftAge } from '../../lib/offline/queue'
 import { postJson } from '../../lib/offline/post-json'
-import { fetchAndCacheSaveCheck, formatFetchedAt, readSaveCheckCache, SAVE_CHECK_PREFETCH_INTERVAL_MS, subscribeSaveCheckCache, type CachedSaveCheck, type SaveCheckData } from '../../lib/offline/save-check-cache'
+import { fetchAndCacheSaveCheck, formatFetchedAt, isSaveCheckCopyFresh, readSaveCheckCache, SAVE_CHECK_PREFETCH_INTERVAL_MS, subscribeSaveCheckCache, type CachedSaveCheck, type SaveCheckData } from '../../lib/offline/save-check-cache'
 import { formatDayLabel, formatTimeLabel, getLocalTodayDate } from '../../lib/date-utils'
 import { WAREHOUSE_SYNC_ENABLED } from '../../lib/warehouse-sync'
 import { findUncountedItems } from '../../lib/closing-completeness'
@@ -597,10 +597,13 @@ export function EmbeddedStockCheckPanel({
     const readCopy = () => setSaveCheckCopy(readSaveCheckCache(section, stockDate))
     readCopy()
     const unsubscribe = subscribeSaveCheckCache(readCopy)
-    // Today's copy is also refreshed app-wide (StockHub); this covers another date picked here.
+    // Today's copy is refreshed app-wide (StockHub), so this only fetches for another date
+    // picked here, and not again while its copy is fresh.
+    if (stockDate === getLocalTodayDate()) return unsubscribe
     let inFlight = false
     const refresh = () => {
       if (inFlight || !window.navigator.onLine || document.visibilityState === 'hidden') return
+      if (isSaveCheckCopyFresh(section, stockDate)) return
       inFlight = true
       void fetchAndCacheSaveCheck(section, stockDate).finally(() => {
         inFlight = false
